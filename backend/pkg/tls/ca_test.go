@@ -87,6 +87,22 @@ func TestMaybeWithDynamicClientCA(t *testing.T) {
 	})
 }
 
+func TestCAReloadPreservesInFlightPool(t *testing.T) {
+	setup := setupTLSTest(t)
+	defer os.RemoveAll(setup.TmpDir)
+
+	r, err := newCAReloader(t.Context(), &tls.Config{}, setup.CAPath, time.Hour, setup.Logger)
+	require.NoError(t, err)
+	original := r.tc.Load().ClientCAs
+	snapshot := original.Clone()
+
+	newCA, _ := generateTestCACert(t)
+	writeCertToPEMFile(t, setup.CAPath, newCA)
+	require.NoError(t, r.load())
+	assert.True(t, original.Equal(snapshot))
+	assert.False(t, r.tc.Load().ClientCAs.Equal(snapshot))
+}
+
 // verifyBothCertificates checks that both original and new certificates pass verification
 func verifyBothCertificates(t *testing.T, cfg *tls.Config, originalCert, newCert *x509.Certificate) {
 	// Test verification with original server cert

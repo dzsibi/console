@@ -23,7 +23,9 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+	"google.golang.org/grpc/status"
 
+	"github.com/redpanda-data/console/backend/pkg/extcodec"
 	"github.com/redpanda-data/console/backend/pkg/serde"
 )
 
@@ -274,8 +276,14 @@ func (s *Service) ListMessages(ctx context.Context, listReq ListMessageRequest, 
 		SchemaContext:         schemaCtx,
 	}
 
+	codecSession := s.prepareExternalCodec(ctx, &listReq, topicMetadata.IsInternal, consumeRequests)
+	if ctx.Err() != nil {
+		progress.OnComplete(time.Since(start).Milliseconds(), true, nextPageToken)
+		return ctx.Err()
+	}
+
 	progress.OnPhase("Consuming messages")
-	err = s.fetchMessages(ctx, cl, progress, topicConsumeRequest)
+	err = s.fetchMessages(ctx, cl, progress, topicConsumeRequest, codecSession)
 	if err != nil {
 		progress.OnError(err.Error())
 		return nil
@@ -288,6 +296,30 @@ func (s *Service) ListMessages(ctx context.Context, listReq ListMessageRequest, 
 	}
 
 	return nil
+}
+
+func (s *Service) prepareExternalCodec(ctx context.Context, req *ListMessageRequest, internal bool, partitions map[int32]*PartitionConsumeRequest) *extcodec.Session {
+	if s.externalCodecClient == nil || internal || req.TopicName == "__consumer_offsets" {
+		return nil
+	}
+	if req.ValueDeserializer != serde.PayloadEncodingUnspecified && req.ValueDeserializer != "" {
+		return nil
+	}
+	if !s.externalCodecClient.IsTopicAllowed(req.TopicName) {
+		return nil
+	}
+	if req.PageSize <= 0 && req.StartOffset == StartOffsetNewest {
+		// Resolving "latest" after Probe would skip records published while it was in flight.
+		for _, partition := range partitions {
+			partition.StartOffset = partition.HighWaterMark
+		}
+	}
+	session, err := s.externalCodecClient.Probe(ctx, req.TopicName)
+	if err != nil {
+		s.logger.DebugContext(ctx, "external codec probe failed, using built-in decoders",
+			slog.String("topic", req.TopicName), slog.String("grpc_code", status.Code(err).String()))
+	}
+	return session
 }
 
 // resolvePagedConsumeRequests resolves the page token and calculates consume requests for pagination mode.
@@ -834,7 +866,7 @@ func (*Service) calculateReadRanges(
 // FetchMessages is in charge of fulfilling the topic consume request. This is tricky
 // in many cases, often due to the fact that we can't consume backwards, but we offer
 // users to consume the most recent messages.
-func (s *Service) fetchMessages(ctx context.Context, cl *kgo.Client, progress IListMessagesProgress, consumeReq TopicConsumeRequest) error {
+func (s *Service) fetchMessages(ctx context.Context, cl *kgo.Client, progress IListMessagesProgress, consumeReq TopicConsumeRequest, codecSession *extcodec.Session) error {
 	// 1. Assign partitions with right start offsets and create client
 	partitionOffsets := make(map[string]map[int32]kgo.Offset)
 	partitionOffsets[consumeReq.TopicName] = make(map[int32]kgo.Offset)
@@ -877,7 +909,7 @@ func (s *Service) fetchMessages(ctx context.Context, cl *kgo.Client, progress IL
 
 		wg.Add(1)
 		go s.startMessageWorker(workerCtx, &wg, isMessageOK, jobs, resultsCh,
-			consumeReq)
+			consumeReq, codecSession)
 	}
 	// Close the results channel once all workers have finished processing jobs and therefore no senders are left anymore
 	go func() {
@@ -887,7 +919,7 @@ func (s *Service) fetchMessages(ctx context.Context, cl *kgo.Client, progress IL
 
 	// 3. Start go routine that consumes messages from Kafka and produces these records on the jobs channel so that these
 	// can be decoded by our workers.
-	go s.consumeKafkaMessages(workerCtx, client, consumeReq, jobs, cancel)
+	go s.consumeKafkaMessages(workerCtx, client, consumeReq, codecSession != nil, jobs, cancel)
 
 	// 4. Receive decoded messages until our request is satisfied. Once that's the case we will cancel the context
 	// that propagate to all the launched go routines.
@@ -983,7 +1015,7 @@ func (*Service) requestOffsetsByTimestamp(ctx context.Context, cl *kgo.Client, t
 
 func (s *Service) startMessageWorker(ctx context.Context, wg *sync.WaitGroup,
 	isMessageOK isMessageOkFunc, jobs <-chan *kgo.Record, resultsCh chan<- *TopicMessage,
-	consumeReq TopicConsumeRequest,
+	consumeReq TopicConsumeRequest, codecSession *extcodec.Session,
 ) {
 	defer wg.Done()
 	defer func() {
@@ -995,7 +1027,7 @@ func (s *Service) startMessageWorker(ctx context.Context, wg *sync.WaitGroup,
 		}
 	}()
 
-	for record := range jobs {
+	for record, outcome := range codecSession.Records(ctx, jobs) {
 		// We consume control records because the last message in a partition we expect might be a control record.
 		// We need to acknowledge that we received the message but it is ineligible to be sent to the frontend.
 		// Quit early if it is a control record!
@@ -1029,6 +1061,7 @@ func (s *Service) startMessageWorker(ctx context.Context, wg *sync.WaitGroup,
 				KeyEncoding:        consumeReq.KeyDeserializer,
 				ValueEncoding:      consumeReq.ValueDeserializer,
 				SchemaContext:      consumeReq.SchemaContext,
+				ExternalValue:      outcome,
 			})
 
 		headersByKey := make(map[string][]byte, len(deserializedRec.Headers))
@@ -1053,6 +1086,10 @@ func (s *Service) startMessageWorker(ctx context.Context, wg *sync.WaitGroup,
 		}
 
 		isOK, err := isMessageOK(args)
+		if deserializedRec.Value.ExternallyDecoded {
+			// Don't retain expanded filter values in the results queue or descending page buffer.
+			deserializedRec.Value.DeserializedPayload = nil
+		}
 		var errMessage string
 		if err != nil {
 			s.logger.DebugContext(ctx, "failed to check if message is ok", slog.Any("error", err))
@@ -1084,6 +1121,12 @@ func (s *Service) startMessageWorker(ctx context.Context, wg *sync.WaitGroup,
 // errTopicReadNotAuthorized marks a consume that the broker rejected because the client may not read the topic.
 var errTopicReadNotAuthorized = errors.New("not authorized to read messages from topic")
 
+// Bound reads before batching so the codec never sees records beyond the requested page.
+// For filtered searches only the result collector knows which records count.
+func (r *TopicConsumeRequest) countsTowardsCodecLimit(record *kgo.Record) bool {
+	return r.FilterInterpreterCode == "" && !record.Attrs.IsControl()
+}
+
 // consumeKafkaMessages consumes messages for the consume request and sends responses to the jobs channel.
 // This function will close the channel. A fetch error that retrying cannot fix is passed to abort.
 // The caller is responsible for closing the client if desired.
@@ -1091,55 +1134,54 @@ func (s *Service) consumeKafkaMessages(
 	ctx context.Context,
 	client *kgo.Client,
 	consumeReq TopicConsumeRequest,
+	codecActive bool,
 	jobs chan<- *kgo.Record,
 	abort context.CancelCauseFunc,
 ) {
 	defer close(jobs)
 
-	// Track which partitions have finished reading
-	finishedPartitions := make(map[int32]bool)
-	remainingPartitionRequests := len(consumeReq.Partitions)
+	remaining := consumeReq.MaxMessageCount
+	remainingByPartition := make(map[int32]int64, len(consumeReq.Partitions))
+	for id, req := range consumeReq.Partitions {
+		remainingByPartition[id] = req.MaxMessageCount
+	}
 
-	for {
-		select {
-		case <-ctx.Done():
+	for len(remainingByPartition) > 0 && ctx.Err() == nil {
+		fetches := client.PollFetches(ctx)
+		if fatalErr := s.handleFetchErrors(ctx, fetches.Errors()); fatalErr != nil {
+			abort(fatalErr)
 			return
-		default:
-			fetches := client.PollFetches(ctx)
-			if fatalErr := s.handleFetchErrors(ctx, fetches.Errors()); fatalErr != nil {
-				abort(fatalErr)
-				return
+		}
+		for iter := fetches.RecordIter(); !iter.Done(); {
+			record := iter.Next()
+			left, active := remainingByPartition[record.Partition]
+			if !active {
+				continue
 			}
-			iter := fetches.RecordIter()
 
-			// Iterate on all messages from this poll
-			for !iter.Done() {
-				record := iter.Next()
+			// Compaction can skip the inclusive end offset and land on the next page.
+			endOffset := consumeReq.Partitions[record.Partition].EndOffset
+			if codecActive && record.Offset > endOffset {
+				delete(remainingByPartition, record.Partition)
+				continue
+			}
 
-				// Skip messages from partitions that are already finished
-				if finishedPartitions[record.Partition] {
-					continue
-				}
+			select {
+			case <-ctx.Done():
+				return
+			case jobs <- record:
+			}
 
-				// Avoid a deadlock in case the jobs channel is full
-				select {
-				case <-ctx.Done():
+			if codecActive && consumeReq.countsTowardsCodecLimit(record) {
+				remaining--
+				if remaining == 0 {
 					return
-				case jobs <- record:
 				}
-
-				partitionReq := consumeReq.Partitions[record.Partition]
-
-				// Stop reading from this partition when we've reached the EndOffset.
-				// The record was already sent to the jobs channel above, so >= is correct here.
-				if record.Offset >= partitionReq.EndOffset {
-					finishedPartitions[record.Partition] = true
-					remainingPartitionRequests--
-
-					if remainingPartitionRequests == 0 {
-						return
-					}
-				}
+				left--
+				remainingByPartition[record.Partition] = left
+			}
+			if record.Offset >= endOffset || left == 0 {
+				delete(remainingByPartition, record.Partition)
 			}
 		}
 	}

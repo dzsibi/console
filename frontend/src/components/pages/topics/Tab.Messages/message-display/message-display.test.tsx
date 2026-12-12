@@ -1,10 +1,13 @@
+import { create } from '@bufbuild/protobuf';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { TroubleshootReportSchema } from 'protogen/redpanda/api/console/v1alpha1/common_pb';
 
 import { ExpandedMessage } from './expanded-message';
 import { MessageKeyPreview } from './message-key-preview';
 import { MessagePreview } from './message-preview';
 import { CompressionType, type Payload, type TopicMessage } from '../../../../../state/rest-interfaces';
+import { ValueCell } from '../../messages/table/message-cells';
 
 const { kowlJsonViewSpy } = rs.hoisted(() => ({
   kowlJsonViewSpy: rs.fn(),
@@ -85,6 +88,20 @@ function buildMessage(overrides: Partial<TopicMessage> = {}): TopicMessage {
 describe('topic message rendering', () => {
   beforeEach(() => {
     kowlJsonViewSpy.mockReset();
+  });
+
+  test('both previews keep the fallback value visible alongside the external codec warning', () => {
+    const report = create(TroubleshootReportSchema, { serdeName: 'externalCodec', message: 'missing header' });
+    const msg = buildMessage({ value: buildPayload({ troubleshootReport: [report] }), valueJson: 'sample' });
+    render(
+      <>
+        <MessagePreview isCompactTopic={false} msg={msg} previewFields={() => []} />
+        <ValueCell density="compact" msg={msg} />
+      </>
+    );
+    expect(screen.getAllByText('sample')).toHaveLength(2);
+    const warning = 'External decoder failed. Using built-in decoding. missing header';
+    expect(screen.getAllByLabelText(warning)).toHaveLength(2);
   });
 
   test('reuses cached key and value JSON previews instead of re-stringifying payload objects', () => {

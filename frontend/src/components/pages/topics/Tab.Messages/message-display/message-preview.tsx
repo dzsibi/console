@@ -17,6 +17,7 @@ import { type PreviewDisplayMode, renderPreviewTags } from './preview-tags-text'
 import type { Payload, TopicMessage } from '../../../../../state/rest-interfaces';
 import type { PreviewTagV2 } from '../../../../../state/ui';
 import { cullText, prettyBytes } from '../../../../../utils/utils';
+import { CodecFallbackPreview, getCodecFallback } from '../../codec-fallback';
 import { EmptyBadge } from '../common/empty-badge';
 
 function isEmptyValue(value: Payload): boolean {
@@ -92,8 +93,9 @@ export const MessagePreview = ({
   previewDisplayMode?: PreviewDisplayMode;
 }) => {
   const value = msg.value;
+  const fallback = getCodecFallback(value);
 
-  if (value.troubleshootReport && value.troubleshootReport.length > 0) {
+  if (!fallback && value.troubleshootReport && value.troubleshootReport.length > 0) {
     return (
       <div className="flex items-center gap-2 text-destructive">
         {/* fontSize was inert on lucide icons, so master rendered these at 24. */}
@@ -103,8 +105,11 @@ export const MessagePreview = ({
     );
   }
 
+  const withFallback = (preview: ReactNode) =>
+    fallback ? <CodecFallbackPreview message={fallback.message}>{preview}</CodecFallbackPreview> : preview;
+
   if (value.isPayloadTooLarge) {
-    return (
+    return withFallback(
       <div className="flex items-center gap-2 text-informative">
         <InfoIcon size={24} />
         Message size exceeds the display limit.
@@ -113,7 +118,7 @@ export const MessagePreview = ({
   }
 
   try {
-    return renderValuePreview(msg, previewFields, previewDisplayMode);
+    return withFallback(renderValuePreview(msg, previewFields, previewDisplayMode));
   } catch (e) {
     return <span className="text-destructive">Error in RenderPreview: {(e as Error).message ?? String(e)}</span>;
   }

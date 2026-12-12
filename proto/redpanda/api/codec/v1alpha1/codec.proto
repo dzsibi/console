@@ -1,0 +1,100 @@
+syntax = "proto3";
+
+package redpanda.api.codec.v1alpha1;
+
+// CodecService defines the external gRPC codec contract invoked by Redpanda Console
+// to decode Kafka record values that use custom or unsupported data formats.
+service CodecService {
+  // Probe queries capabilities before Console sends any records. A failed probe
+  // or a response without CAPABILITY_DECODE silently selects built-in decoding
+  // for the entire message request.
+  rpc Probe(ProbeRequest) returns (ProbeResponse);
+
+  // Decode decodes one or more Kafka record values for a single topic.
+  //
+  // Return DecodeError with gRPC OK for individual failures. Any non-OK status
+  // causes Console to use built-in decoders for this batch only. Console does
+  // not retry the batch and still calls Decode for subsequent batches.
+  rpc Decode(DecodeRequest) returns (DecodeResponse);
+}
+
+// Capability enumerates operations supported by the external codec for a topic.
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  // The codec supports decoding record values for the probed topic via Decode.
+  CAPABILITY_DECODE = 1;
+}
+
+// ProbeRequest identifies the topic being probed for codec capabilities.
+message ProbeRequest {
+  string topic = 1;
+}
+
+// ProbeResponse describes the capabilities and per-topic batching limits of the codec.
+message ProbeResponse {
+  // Capabilities supported for the probed topic. CAPABILITY_DECODE must be present
+  // before Console sends any Decode requests.
+  repeated Capability capabilities = 1;
+
+  // Maximum number of records the codec accepts in a single Decode request for
+  // this topic. A value of 0 uses Console's internal default.
+  uint32 max_batch_records = 2;
+}
+
+// DecodeRequest carries a batch of one or more records from a single topic.
+message DecodeRequest {
+  string topic = 1;
+  repeated Record records = 2;
+}
+
+// Record carries the raw value bytes and headers of a single Kafka record.
+message Record {
+  bytes value = 1;
+  repeated Header headers = 2;
+}
+
+// Header carries a single Kafka record header, preserving order, duplicate keys,
+// and the distinction between null (unset) and empty byte values.
+message Header {
+  string key = 1;
+  optional bytes value = 2;
+}
+
+// DecodeResponse returns one DecodeResult per input record, in the same order.
+// A result count mismatch or an unset result causes the whole batch to fall back.
+message DecodeResponse {
+  repeated DecodeResult results = 1;
+}
+
+// DecodeResult holds either a decoded payload or a per-record error.
+message DecodeResult {
+  oneof result {
+    // Decoded UTF-8 JSON object or array. Invalid JSON or a scalar causes only this record to fall back.
+    string json = 1;
+    // Decoded UTF-8 text. Filters receive a string; the UI handles it like built-in TEXT.
+    string text = 2;
+    // Per-record decode error. Console falls back to built-in decoders for this record.
+    DecodeError error = 3;
+  }
+}
+
+// DecodeError describes why a single record could not be decoded.
+message DecodeError {
+  // Code classifies a per-record decode failure.
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // The record does not match any format supported by the codec.
+    CODE_UNSUPPORTED_FORMAT = 1;
+    // The record format was recognized, but its payload is malformed or invalid.
+    CODE_MALFORMED_PAYLOAD = 2;
+    // Either the input payload or the decoded output exceeds the codec's per-record limit.
+    CODE_PAYLOAD_TOO_LARGE = 3;
+    // A Kafka header required to decode this record is missing.
+    CODE_MISSING_REQUIRED_HEADER = 4;
+  }
+
+  Code code = 1;
+  // Optional user-safe diagnostic message for Console troubleshooting reports.
+  // Must not include sensitive record payload or header values.
+  string message = 2;
+}

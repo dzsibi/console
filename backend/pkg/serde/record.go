@@ -40,6 +40,9 @@ type RecordPayload struct {
 	// that is used for push-down filters.
 	DeserializedPayload any `json:"-"`
 
+	// ExternallyDecoded is true only when the external codec supplied the decoded value.
+	ExternallyDecoded bool `json:"-"`
+
 	// IsPayloadTooLarge will be true if the payload is too large to be processed
 	// by the frontend. If this is true, all payload fields will be nil and the frontend
 	// must show a message for that case. The decision whether the payload is too large

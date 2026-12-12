@@ -24,6 +24,7 @@ import (
 	"github.com/redpanda-data/console/backend/pkg/bsr"
 	"github.com/redpanda-data/console/backend/pkg/config"
 	"github.com/redpanda-data/console/backend/pkg/connect"
+	"github.com/redpanda-data/console/backend/pkg/extcodec"
 	kafkafactory "github.com/redpanda-data/console/backend/pkg/factory/kafka"
 	redpandafactory "github.com/redpanda-data/console/backend/pkg/factory/redpanda"
 	schemafactory "github.com/redpanda-data/console/backend/pkg/factory/schema"
@@ -48,6 +49,7 @@ type Service struct {
 	cachedSchemaClient    schemacache.Client
 	serdeSvc              *serde.Service
 	protoSvc              *proto.Service
+	externalCodecClient   *extcodec.Client
 	logger                *slog.Logger
 	cfg                   *config.Config
 
@@ -119,6 +121,14 @@ func NewService(
 		return nil, fmt.Errorf("failed creating serde service: %w", err)
 	}
 
+	var externalCodecClient *extcodec.Client
+	if cfg.Serde.ExternalCodec.Enabled {
+		externalCodecClient, err = extcodec.NewClient(cfg.Serde.ExternalCodec, loggerpkg.Named(logger, "external_codec"))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create external codec client: %w", err)
+		}
+	}
+
 	return &Service{
 		kafkaClientFactory:    kafkaClientFactory,
 		schemaClientFactory:   schemaClientFactory,
@@ -128,6 +138,7 @@ func NewService(
 		cachedSchemaClient:    cachedSchemaClient,
 		serdeSvc:              serdeSvc,
 		protoSvc:              protoSvc,
+		externalCodecClient:   externalCodecClient,
 		logger:                logger,
 		cfg:                   cfg,
 
@@ -159,8 +170,12 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 // Stop stops running go routines and releases allocated resources.
-func (*Service) Stop() {
-	// Nothing to stop, the gitSvc listens for OS signals itself and stops its goroutines then.
+func (s *Service) Stop() {
+	if s.externalCodecClient != nil {
+		if err := s.externalCodecClient.Close(); err != nil {
+			s.logger.Warn("failed to close external codec client", slog.Any("error", err))
+		}
+	}
 }
 
 func (s *Service) testKafkaConnectivity(ctx context.Context) error {

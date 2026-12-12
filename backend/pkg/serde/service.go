@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/redpanda-data/console/backend/pkg/config"
+	"github.com/redpanda-data/console/backend/pkg/extcodec"
 	"github.com/redpanda-data/console/backend/pkg/msgpack"
 	"github.com/redpanda-data/console/backend/pkg/proto"
 	"github.com/redpanda-data/console/backend/pkg/schema"
@@ -151,7 +152,11 @@ func (s *Service) deserializePayload(ctx context.Context, record *kgo.Record, pa
 	// When deserializing, clients can optionally specify the desired encoding
 	doSpecificEncoding := serdeEncoding != PayloadEncodingUnspecified && serdeEncoding != ""
 
-	rp, troubleshooting := s.trySerdes(ctx, record, payloadType, serdeEncoding, doSpecificEncoding)
+	rp, externalReport := externalValue(opts.ExternalValue, payload, payloadType, doSpecificEncoding)
+	var troubleshooting []TroubleshootingReport
+	if rp == nil {
+		rp, troubleshooting = s.trySerdes(ctx, record, payloadType, serdeEncoding, doSpecificEncoding)
+	}
 
 	rp.PayloadSizeBytes = len(payload)
 	rp.IsPayloadNull = payload == nil
@@ -160,7 +165,8 @@ func (s *Service) deserializePayload(ctx context.Context, record *kgo.Record, pa
 		rp.OriginalPayload = payload
 	}
 
-	if !opts.IgnoreMaxSizeLimit && len(payload) > opts.MaxPayloadSize {
+	expandedTooLarge := rp.ExternallyDecoded && len(rp.NormalizedPayload) > opts.MaxPayloadSize
+	if !opts.IgnoreMaxSizeLimit && (len(payload) > opts.MaxPayloadSize || expandedTooLarge) {
 		rp.IsPayloadTooLarge = true
 		rp.NormalizedPayload = nil
 	}
@@ -168,6 +174,10 @@ func (s *Service) deserializePayload(ctx context.Context, record *kgo.Record, pa
 	specificEncodingFailed := doSpecificEncoding && len(troubleshooting) > 0
 	if opts.Troubleshoot || rp.Encoding == PayloadEncodingBinary || specificEncodingFailed {
 		rp.Troubleshooting = troubleshooting
+	}
+	if externalReport != nil {
+		// A successful fallback should still explain why the configured decoder was not used.
+		rp.Troubleshooting = append([]TroubleshootingReport{*externalReport}, rp.Troubleshooting...)
 	}
 
 	return rp
@@ -254,6 +264,9 @@ type DeserializationOptions struct {
 	// SchemaContext is the Schema Registry context to resolve schema IDs in.
 	// Empty means the default context.
 	SchemaContext string
+
+	// ExternalValue supplies the external codec result in Auto mode.
+	ExternalValue *extcodec.RecordOutcome
 }
 
 // SerializeRecord will serialize the input.

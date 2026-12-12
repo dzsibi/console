@@ -9,11 +9,13 @@
  * by the Apache License, Version 2.0
  */
 
+import { cn } from 'components/redpanda-ui/lib/utils';
 import { AlertTriangle } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
 import type { Payload } from '../../../../../state/rest-interfaces';
 import { Alert, AlertDescription, AlertTitle } from '../../../../redpanda-ui/components/alert';
+import { CODEC_FALLBACK_LABEL, getCodecFallback } from '../../codec-fallback';
 
 export const TroubleshootReportViewer = (props: { payload: Payload }) => {
   const report = props.payload.troubleshootReport;
@@ -26,12 +28,13 @@ export const TroubleshootReportViewer = (props: { payload: Payload }) => {
     return null;
   }
 
+  const fallback = getCodecFallback(props.payload);
   return (
     <div className="my-4">
       <h4 className="text-heading-xl">Deserialization Troubleshoot Report</h4>
-      <Alert className="mt-4" icon={<AlertTriangle />} variant="destructive">
+      <Alert className="mt-4" icon={<AlertTriangle />} variant={fallback ? 'warning' : 'destructive'}>
         <AlertTitle className="flex items-center">
-          Errors were encountered when deserializing this message
+          {fallback ? CODEC_FALLBACK_LABEL : 'Errors were encountered when deserializing this message'}
           <button
             className="cursor-pointer border-none bg-transparent pl-2 font-medium text-primary underline underline-offset-4"
             onClick={() => setShow(!show)}
@@ -46,7 +49,11 @@ export const TroubleshootReportViewer = (props: { payload: Payload }) => {
               {report.map((e) => (
                 <Fragment key={e.serdeName}>
                   <div className="w-full px-5 py-2 pl-8 font-bold capitalize">{e.serdeName}</div>
-                  <div className="w-full bg-destructive-wash px-5 py-2 font-mono">{e.message}</div>
+                  <div
+                    className={cn('w-full px-5 py-2 font-mono', fallback ? 'bg-warning-wash' : 'bg-destructive-wash')}
+                  >
+                    {e.message}
+                  </div>
                 </Fragment>
               ))}
             </div>

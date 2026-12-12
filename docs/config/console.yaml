@@ -264,6 +264,30 @@ serde:
     # enabled: false
     # List of topic name regexes, defaults to /.*/
     # topicNames: ["/.*/"]
+  # externalCodec:
+    # enabled: false
+    # gRPC target address for the external CodecService (for example "localhost:50051").
+    # target: ""
+    # Optional list of allowed topics. Plain names match literally; entries wrapped in slashes
+    # ("/regex/") match as regular expressions. When omitted or empty, any regular (non-internal)
+    # topic is probed as users browse it.
+    # topicNames: []
+    # Per-RPC deadline for Probe and Decode requests.
+    # timeout: 2s
+    # Maximum serialized DecodeRequest size in bytes (defaults to 4 MiB).
+    # maxRequestBytes: 4194304
+    # Maximum gRPC DecodeResponse size in bytes accepted by Console (defaults to 16 MiB, max 2147483647).
+    # maxResponseBytes: 16777216
+    # TLS is disabled by default (plaintext gRPC). When disabled, topic names, values, and headers
+    # travel unencrypted to the external codec service.
+    # tls:
+      # enabled: false
+      # caFilepath:
+      # certFilepath:
+      # keyFilepath:
+      # Reload TLS files for new connections. Must be positive when TLS files are configured.
+      # refreshInterval: 5m
+      # insecureSkipTlsVerify: false
 
 
 #----------------------------------------------------------------------------

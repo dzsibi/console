@@ -117,6 +117,9 @@ func (r *caReloader) load() error {
 	cfg := r.tc.Load().Clone()
 	if cfg.ClientCAs == nil {
 		cfg.ClientCAs = x509.NewCertPool()
+	} else {
+		// tls.Config.Clone shares the pool with handshakes using the previous config.
+		cfg.ClientCAs = cfg.ClientCAs.Clone()
 	}
 	if !cfg.ClientCAs.AppendCertsFromPEM(ca) {
 		return errors.New("some CA certificates were not parsed correctly")

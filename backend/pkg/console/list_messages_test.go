@@ -287,7 +287,7 @@ func TestFetchMessages_TopicAuthorizationFailed(t *testing.T) {
 		Partitions: map[int32]*PartitionConsumeRequest{
 			0: {PartitionID: 0, StartOffset: 0, EndOffset: 10, MaxMessageCount: 10},
 		},
-	})
+	}, nil)
 	require.ErrorIs(t, err, errTopicReadNotAuthorized)
 	require.ErrorIs(t, err, kerr.TopicAuthorizationFailed)
 	assert.NoError(t, ctx.Err(), "fetch ran until the deadline instead of failing fast")

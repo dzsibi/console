@@ -22,6 +22,7 @@ import { prettyBytes } from 'utils/utils';
 
 import type { DetailSectionKey } from './detail-view-state';
 import { TonedIcon } from '../../../shared/toned-icon';
+import { CODEC_FALLBACK_LABEL, getCodecFallback } from '../../codec-fallback';
 import { MessageSchemaInfo } from '../../message-schema-info';
 import { PayloadComponent } from '../../Tab.Messages/message-display/payload-component';
 
@@ -139,9 +140,16 @@ const TroubleshootNote = ({ payload }: { payload: Payload }) => {
   if (!report || report.length === 0) {
     return null;
   }
+  const fallback = getCodecFallback(payload);
   return (
-    <Alert className="mt-1.5" icon={<AlertTriangleIcon aria-hidden="true" />} variant="destructive">
-      <AlertTitle>Errors were encountered when deserializing this payload</AlertTitle>
+    <Alert
+      className="mt-1.5"
+      icon={<AlertTriangleIcon aria-hidden="true" />}
+      variant={fallback ? 'warning' : 'destructive'}
+    >
+      <AlertTitle>
+        {fallback ? CODEC_FALLBACK_LABEL : 'Errors were encountered when deserializing this payload'}
+      </AlertTitle>
       <AlertDescription>
         {report.map((entry) => (
           <div className="font-mono text-body-sm leading-relaxed wrap-break-word" key={entry.serdeName}>

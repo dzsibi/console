@@ -17,6 +17,7 @@ import type { Payload, TopicMessage } from '../../../../../state/rest-interfaces
 import type { PreviewTagV2, TimestampDisplayFormat } from '../../../../../state/ui';
 import { TimestampDisplay } from '../../../../../utils/tsx-utils';
 import { prettyBytes } from '../../../../../utils/utils';
+import { CodecFallbackPreview, getCodecFallback } from '../../codec-fallback';
 import { getPreviewTags } from '../../Tab.Messages/preview-settings';
 import type { RowDensity } from '../types';
 
@@ -72,7 +73,7 @@ const decodedPayloadText = (payload: Payload, json: string, hexPreview: string):
   if (hexPreview) {
     return { text: hexPreview, muted: false };
   }
-  if (payload.troubleshootReport && payload.troubleshootReport.length > 0) {
+  if (payload.troubleshootReport && payload.troubleshootReport.length > 0 && !getCodecFallback(payload)) {
     return { text: '⚠ failed to deserialize — open the message for details', muted: false, error: true };
   }
   return { text: '', muted: true };
@@ -140,15 +141,19 @@ export const KeyCell = ({ msg, density }: { msg: TopicMessage; density: RowDensi
   />
 );
 
-export const ValueCell = ({
-  msg,
-  density,
-  preview,
-}: {
+type ValueCellProps = {
   msg: TopicMessage;
   density: RowDensity;
   preview?: ValuePreviewConfig;
-}) => {
+};
+
+export const ValueCell = (props: ValueCellProps) => {
+  const fallback = getCodecFallback(props.msg.value);
+  const preview = <ValuePreview {...props} />;
+  return fallback ? <CodecFallbackPreview message={fallback.message}>{preview}</CodecFallbackPreview> : preview;
+};
+
+const ValuePreview = ({ msg, density, preview }: ValueCellProps) => {
   const activeTags = preview?.tags.filter((t) => t.isActive && t.pattern.trim().length > 0 && t.searchInMessageValue);
   const payloadIsObject =
     !msg.value.isPayloadNull && typeof msg.value.payload === 'object' && msg.value.payload !== null;
